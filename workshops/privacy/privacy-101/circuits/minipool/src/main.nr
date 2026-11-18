@@ -12,10 +12,15 @@ fn compute_root(leaf: Field, siblings: [Field; LEVELS], index: Field) -> Field {
     // Bit i of the index tells whether the node at level i is a right child.
     let index_bits: [bool; LEVELS] = index.to_le_bits();
 
-    // TODO: walk up the tree. At each level, hash the current node with its
-    // sibling, in the order given by index_bits[i].
-    let _ = (siblings, index_bits);
-    leaf
+    let mut node = leaf;
+    for i in 0..LEVELS {
+        node = if index_bits[i] {
+            hash_2([siblings[i], node])
+        } else {
+            hash_2([node, siblings[i]])
+        };
+    }
+    node
 }
 
 // The order of the public inputs here is the order your contract must use
@@ -31,10 +36,9 @@ fn main(
     relayer: pub Field,
     fee: pub Field,
 ) {
-    // TODO 1: recompute the commitment from the note.
-    // TODO 2: check that nullifier_hash is the hash of the nullifier.
-    // TODO 3: check that the commitment is in the tree whose root is `root`.
-    let _ = (nullifier, secret, path_siblings, path_index, root, nullifier_hash);
+    let commitment = hash_2([nullifier, secret]);
+    assert(hash_1([nullifier]) == nullifier_hash);
+    assert(compute_root(commitment, path_siblings, path_index) == root);
 
     // recipient, relayer and fee take no part in the statement. Being public
     // inputs, they are bound to the proof: changing one invalidates it.
@@ -57,5 +61,50 @@ fn test_single_leaf() {
     main(nullifier, secret, siblings, 0, root, hash_1([nullifier]), 3, 4, 5);
 }
 
-// TODO: add tests that must fail (wrong secret, wrong sibling, wrong
-// nullifier hash) using #[test(should_fail)].
+// A tree with the leaves hash_2([1, 2]) at index 0 and 7 at index 1.
+fn two_leaf_tree() -> ([Field; LEVELS], Field) {
+    let mut siblings = [0; LEVELS];
+    siblings[0] = 7;
+    let mut zero = 0;
+    let mut root = hash_2([hash_2([1, 2]), 7]);
+    for i in 1..LEVELS {
+        siblings[i] = hash_2([zero, zero]);
+        zero = siblings[i];
+        root = hash_2([root, zero]);
+    }
+    (siblings, root)
+}
+
+#[test]
+fn test_right_child() {
+    // Leaf 7 sits at index 1: its sibling is the note commitment.
+    let (siblings, root) = two_leaf_tree();
+    let mut other = siblings;
+    other[0] = hash_2([1, 2]);
+    assert(compute_root(7, other, 1) == root);
+}
+
+#[test(should_fail)]
+fn test_wrong_secret() {
+    let (siblings, root) = two_leaf_tree();
+    main(1, 3, siblings, 0, root, hash_1([1]), 3, 4, 5);
+}
+
+#[test(should_fail)]
+fn test_wrong_sibling() {
+    let (mut siblings, root) = two_leaf_tree();
+    siblings[5] += 1;
+    main(1, 2, siblings, 0, root, hash_1([1]), 3, 4, 5);
+}
+
+#[test(should_fail)]
+fn test_wrong_nullifier_hash() {
+    let (siblings, root) = two_leaf_tree();
+    main(1, 2, siblings, 0, root, hash_1([2]), 3, 4, 5);
+}
+
+#[test(should_fail)]
+fn test_wrong_index() {
+    let (siblings, root) = two_leaf_tree();
+    main(1, 2, siblings, 1, root, hash_1([1]), 3, 4, 5);
+}
