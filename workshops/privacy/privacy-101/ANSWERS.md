@@ -85,3 +85,30 @@ Les identités Semaphore sont dans `~/.privacy101/logs/part6-sepolia.log` (hors 
 5. **Pourquoi l'exercice 5** : sans contrôle du scope, une preuve faite pour un autre scrutin sur le même groupe, avec un nullifier différent, serait acceptée. Un membre pourrait voter autant de fois qu'il invente de scopes, et un attaquant pourrait rejouer ici des preuves faites ailleurs.
 6. **Groupe et scope dans un mixer** : le groupe est l'arbre des dépôts (les commitments des notes). Le scope est le pool lui-même : le nullifier dérive de la note, donc chaque dépôt ne se retire qu'une fois (voir la partie 8).
 7. **MACI** : les votes sont chiffrés pour un coordinateur, et un votant peut changer de clé ou de vote plus tard, en secret. Un acheteur ne peut donc pas vérifier que le vote qu'on lui montre est le vote final. Le coordinateur publie le résultat avec une preuve zk-SNARK de dépouillement correct, mais il reste un point de confiance pour la confidentialité.
+
+## Partie 1 : désanonymiser
+
+### Méthode
+Pas d'explorateur ni de clé Etherscan : `scripts/tracing-solve.ts` lit les logs `Transfer` que Sepolia émet depuis l'adresse système `0xff…fe` pour **chaque** transfert d'ETH, y compris les transferts internes, donc les payouts des mixers. Sur la fenêtre de blocs du scénario (12118424 à 12118700, par tranches de 10 blocs à cause de la limite du RPC), on obtient le graphe complet des flux d'ETH, puis chaque heuristique devient une requête sur ce graphe. Le script ne fait que lire : les réponses ont été soumises à part, après vérification.
+
+### Résultats sur Sepolia : 8 / 8 points, chaque exercice validé au premier essai
+| Ex | Heuristique | Indice | Réponse | Transaction |
+|---|---|---|---|---|
+| 1 | Funding link | Seule entrée du burner : 0,00033 ETH | `0xD77D3428D7653A3FDf9E60cdDd1C9A92852d4F3D` | `0x8d71e805f87765889ace92a0ecb742530d872efa98bbff911302395163a1b30a` |
+| 2 | Empreinte de montant | Un seul dépôt de 0,001180699 ETH, un bloc avant le payout | `0xA5899FD7AC86Eb563Db82Db06e5e6Ebc6686B0C2` | `0x78140af3f02deb0de5c04f453c4a0d2dd3805fb9d9732ee7b73222b3486e2a1b` |
+| 3 | Timing | Dépôts @12118453 et @12118455 payés @12118456 et @12118457 ; seul le dépôt @12118459 est en attente avant le payout @12118460 | `0x79Aef7d5202b52217e06FF08Dce8C92Ed744618F` | `0xe56974c6d9271739ce775d5a0101e98fd45152807db06f093defa3364ee21e0f` |
+| 4 | Gas money | Le destinataire neuf reçoit 0,00015 ETH de gas d'un déposant du mixer « crowd », un bloc avant son payout | `0x1a867f568BB606Ac508610D1483B984634d86D03` | `0xd66c0559e8bea23094727cc131ff25db41e00df135f4e87df9ea7179f5b4ab0e` |
+| 5 | Clustering | 3 des 5 destinataires reversent 0,0005 ETH à la même adresse | `0x6607403256601E998d90C9F72425176525A23047` | `0xa7772bc17963e959b6596d3d92d6c4b8e70cc06ff0e8f0aa43778041ee4fd904` |
+
+### Pièges
+- Les payouts de mixers sont des transferts **internes** : ils n'apparaissent pas dans la liste des transactions du destinataire. Il faut l'onglet « Internal Transactions », ou ici les logs système.
+- Chaque payout porte deux logs : le `Withdrawal` du mixer et le `Transfer` système. Il faut filtrer par adresse émettrice.
+- Exercice 3 : raisonner sur l'ordre (bloc, puis index du log) des entrées et sorties, pas seulement sur les blocs. Les mixers étant déployés à `FROM_BLOCK`, aucun dépôt antérieur n'est possible.
+- Ne pas soumettre au hasard : 3 essais seulement, et une mauvaise réponse ne revert pas.
+
+### Questions
+1. **Changement qui aurait suffi pour l'exercice 2** : une dénomination fixe (tous les dépôts et retraits du même montant), comme dans le `FixedMixer` et le `MiniPool` de la partie 8. L'empreinte de montant disparaît.
+2. **Être un sur dix** : il faut 9 autres dépôts en attente en même temps que le sien. Ce nombre (10) s'appelle l'**anonymity set**.
+3. **Gas sans lien pour l'exercice 4** : passer par un **relayer** qui soumet le retrait et prélève sa commission sur le montant retiré (étape 7 de la partie 8, Privacy Pools en partie 4). Le destinataire n'a besoin d'aucun ETH préalable.
+4. **Ne faire confiance ni à l'honnêteté ni à la discrétion de l'opérateur** : (a) **non-custodial** : les fonds sont tenus par un contrat qui paie quiconque présente une preuve valide, l'opérateur ne peut ni voler ni censurer ; (b) **non-liabilité cryptographique** : le retrait prouve l'appartenance à l'ensemble des dépôts sans dire lequel (preuve ZK et nullifier), donc personne, opérateur compris, ne connaît le lien (parties 6 et 8).
+5. **Heuristiques encore valables sur Bitcoin** : toutes. Le funding link (origine des UTXO), l'empreinte de montant, le timing, le comportement (fee rate, type de script, version de transaction) et surtout la **propriété commune**, qui y est encore plus forte : l'heuristique *common-input-ownership* (toutes les entrées d'une transaction appartiennent au même wallet), plus la détection de la sortie de change. C'est ce que payjoin et coinjoin cherchent à casser (partie 7).
