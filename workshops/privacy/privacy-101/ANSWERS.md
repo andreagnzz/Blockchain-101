@@ -178,3 +178,40 @@ Le README du cours, `upstream` compris, indique « no grading wallet exists yet 
 2. **Anneau contre pool entier** : l'anneau Monero est petit (16) et ses leurres peuvent être éliminés statistiquement (choix des leurres selon l'âge, sorties déjà dépensées ailleurs), mais il ne demande pas de cryptographie lourde. La dépense Zcash se cache parmi *toutes* les notes du pool, ce qui est bien plus fort, au prix de preuves ZK plus coûteuses à produire et d'un mécanisme plus complexe, historiquement avec un trusted setup pour Sapling. Orchard et Halo 2 n'en ont plus besoin.
 3. **Le nullifier ne révèle pas la note dépensée** : il est calculé à partir de secrets de la note (la clé `nk` et des valeurs propres à la note) par une fonction pseudo-aléatoire. Sans ces secrets, on ne peut pas recalculer le nullifier d'une commitment de l'arbre pour les comparer. La preuve établit seulement qu'il correspond à *une* note de l'arbre.
 4. **Accès pour un auditeur** : Zcash donne une viewing key (UFVK pour tout voir, UIVK pour les seules entrées), éventuellement limitée à un compte. Monero donne la view key privée, qui montre les entrées mais pas les dépenses, ou des preuves ponctuelles : `get_tx_proof` pour un paiement, `get_reserve_proof` pour un solde. Dans les deux cas, c'est le titulaire qui choisit de divulguer.
+
+## Partie 2 : Monero stagenet
+
+### Mise en place
+- Monero CLI 0.18.5.4 (Homebrew). Wallet `~/.privacy101/monero/student`, seed et mot de passe hors du repo (`chmod 600`). Adresse principale `5BTqCfUdXmfACdRd61FjLr9PnCGURE59QCGPcNzmAMW1cdDSKssr7ASQneLi6h2a1QSFs25gVQ3aGJbraapBTvtUTM1UMHx`.
+- Nœud : option B (nœud distant `node.monerodevs.org:38089`), piloté par `monero-wallet-rpc` lié à localhost. `monero-wallet-cli` redemande le mot de passe de façon interactive pour calculer les key images, ce qui bloque un usage scripté ; le RPC ne pose aucune question.
+- Le nœud local (option A) ne synchronisait pas sur le réseau de l'école : chaque pair coupait la connexion juste après la demande de headers, signe d'un filtrage du P2P. Depuis un partage de connexion, la sync démarre. Elle n'est pas terminée, donc le minage n'est pas fait.
+
+### Pièges
+- Un wallet créé hors ligne doit avoir une hauteur de départ de scan récente, sinon le premier `refresh` scanne toute la chaîne (2,25 M blocs).
+- Les fonds reçus ne se dépensent qu'après 10 blocs. Ici, le premier versement du faucet (0,01 XMR) ne couvrait pas 0,01 + frais.
+- `get_tx_proof` échoue juste après l'envoi tant que le nœud ne voit pas la transaction : il faut réessayer.
+
+### Exercice 2 : ce que voit un observateur
+Ma transaction `5264c402771f15117db174351fd71b26086fdd45fe71b9ef8b4a2abef27f6a19` (bloc 2253168), décodée depuis le nœud (`get_transactions`, `decode_as_json`) : version 2, RingCT type 6, 2 entrées, 2 sorties, frais 0,00004388 XMR.
+1. **Montant** : le champ `amount` vaut 0 partout. À la place, il y a des engagements de Pedersen (`outPk`) et une range proof (Bulletproofs+), qui prouve que chaque montant est positif sans le révéler.
+2. **Adresse du destinataire** : elle n'apparaît nulle part. Chaque sortie porte une clé publique à usage unique, dérivée de l'adresse du destinataire et d'une clé de transaction placée dans `extra` (adresse stealth).
+3. **Anneau** : **16 membres** par entrée, dont 15 leurres. Rien dans la transaction ne dit lequel est réellement dépensé.
+4. **Key image** : une valeur unique par sortie dépensée, déterministe et impossible à relier à elle sans la clé privée. Réutilisée, elle trahit une double dépense : le réseau refuse toute transaction dont une key image est déjà connue.
+5. **Ce qui fuit encore** : les frais, la taille, le nombre d'entrées et de sorties (ici 2 et 2 : paiement plus change), le moment de la transaction, et l'âge des membres de l'anneau. La vraie dépense est souvent la plus récente, d'où l'importance de la distribution des leurres. Avec un nœud distant, l'opérateur voit aussi mon IP et la transaction que je soumets.
+
+### Exercice 3 : wallet en lecture seule
+Avec l'adresse et la **view key privée**, un tiers voit toutes mes entrées. Il ne voit pas de façon fiable ce que je dépense : il faudrait savoir quelles key images sont les miennes, et leur calcul demande la clé de dépense. Il voit donc un solde reçu, pas un solde net. Exercice non fait à deux, faute de camarade.
+
+### Exercice 4 : preuve de paiement (5 pts, en attente du grader)
+- Paiement de 0,01 XMR à l'adresse de notation du README : `5264c402771f15117db174351fd71b26086fdd45fe71b9ef8b4a2abef27f6a19`.
+- `get_tx_proof` avec le message `0x526a28e84df2cc9e7ebc0cc5c846acde0fa548cf` donne une preuve `OutProofV2…`. `check_tx_proof` renvoie `good: true, received: 0.01` ; **avec un seul caractère du message changé : `good: false`**. La preuve est donc liée à mon adresse étudiante : un camarade qui la soumettrait depuis son adresse échouerait, car le grader vérifie avec l'adresse de l'appelant comme message.
+- Soumission `ex_moneroProof` sur Sepolia : `0x27d4d866d4087e0ec58f2a5ea842a3cdbebc6b595d1a6ed45feecedc4359dfd7`.
+- Réserve : le README précise que l'adresse de notation est celle du dry run. Si le prof l'a remplacée sans mettre à jour le README, il faudra refaire le paiement vers la nouvelle.
+
+### Minage : non fait
+Le nœud local n'est pas synchronisé, et le minage est optionnel. Questions, avec la difficulté stagenet du README (environ 9,4 M) :
+1. **Temps attendu** : difficulté / hashrate. À 2 000 H/s, 9,4·10⁶ / 2 000 ≈ 4 700 s, soit environ 1 h 20.
+2. **Mainnet** : la difficulté est de l'ordre de 10¹¹ à 10¹², soit plusieurs années pour un laptop. D'où les pools : on mutualise le hashrate pour lisser la récompense.
+3. **Coinbase** : l'adresse du mineur n'apparaît pas (sortie à usage unique, comme toute sortie), mais le **montant est en clair**, car il doit être vérifiable par tous (émission plus frais), et il est bloqué 60 blocs.
+4. **Ce que révèle un solo** : son IP aux pairs de son nœud quand il publie un bloc ; rien de son adresse. Un pool connaît l'adresse et le hashrate de chacun.
+5. **RandomX pour CPU** : il résiste aux ASIC, donc le minage reste réparti entre des machines ordinaires au lieu de se concentrer chez quelques industriels. C'est meilleur pour la décentralisation et contre la censure.
