@@ -147,3 +147,34 @@ Le destinataire publie une fois sa meta-address. Chaque envoyeur en dérive par 
 5. **Comparaison avec Monero** : ERC-5564 reproduit les adresses stealth (le destinataire est caché). Il manque les signatures en anneau (l'envoyeur reste visible) et RingCT (le montant reste visible).
 6. **Trouver son adresse stealth sans crypto (ex2)** : en partie 1 on a vu que tout est daté et relié. Juste après mon `ex2_requestPayment`, le bot (adresse connue) envoie de l'ETH à une adresse neuve et l'annonce : il suffit de regarder ses transactions juste après ma demande. Contre-mesure : payer par lots, avec des délais aléatoires, depuis des adresses variées ou via un relayer, et mêler les paiements de plusieurs étudiants.
 7. **Silent payments (BIP 352)** : la « clé éphémère » est la somme des clés publiques des entrées de la transaction de l'envoyeur. Elle est déjà publique dans la transaction, donc aucune annonce n'est nécessaire.
+
+## Partie 3 : Zcash testnet
+
+### Mise en place
+- `zcash-devtool` compilé depuis les sources (`cargo build --release --all-features`), wallet léger sur `testnet.zec.rocks`. Wallet et identité age dans `~/.privacy101/zcash/` (`chmod 700`), hors du repo.
+- Adresse unifiée : `utest13pjex43wd24fcvzjwq0xyf20fgg7qx9x4y0j6jquw366ekdp49cgk2dynq7kkp62xcvh4cd2k2a7vudygkey89yu8lyhrwztgdqj2zvzm67qd3m9la0kzarf6ke9ltrs9uyqxx45c7rrztxn6vu40nlpe3383nf0wsj94pfp2ruvcauucgc2luvwv5ya27kr6ln2cef6z6hn67wsyr8`.
+- Financement : 1 TAZ par le faucet, reçu dans le pool **Ironwood**, le nouveau pool shielded de NU7 que le README annonçait.
+
+### Exercice 1 : ce que voit un observateur
+Transaction `db0cd1e70cc974c297a67e93370bd58f058feca95c73bf2f6be9f8b493284e4e`, bloc 4636349. Les explorateurs web n'affichaient rien (404, ou page rendue côté client), donc j'ai lu la chaîne directement avec `zcash-devtool inspect --lookup` :
+- version **V6**, branche de consensus **NU7** ;
+- **2 actions shielded** (format Orchard) ;
+- **aucune** entrée ni sortie transparente.
+
+On ne voit **ni l'envoyeur, ni le montant, ni mon adresse, ni le memo**. Ce qui reste visible : qu'une transaction shielded a eu lieu, sa version, son nombre d'actions, sa taille, son bloc et sa date, et les frais. Le nombre d'actions est complété à au moins 2, ce qui cache aussi la présence ou non d'une sortie de change.
+
+**Comparaison avec Monero** : la transaction Monero publie, pour chaque entrée, son anneau de 16 membres (dont 15 leurres) et sa key image, plus une clé publique à usage unique par sortie. Un observateur voit donc *parmi quelles sorties* se trouve la vraie dépense. Zcash ne publie aucun candidat, seulement un nullifier : l'ensemble d'anonymat est tout le pool. Les deux cachent les montants (Pedersen commitments et range proofs pour Monero, preuve ZK pour Zcash), et les deux publient les frais.
+
+### Exercice 2 : memo noté (4 pts), en attente
+Le README du cours, `upstream` compris, indique « no grading wallet exists yet » : il n'y a pas encore d'adresse de prof à qui envoyer le memo. Dès qu'elle existe, l'envoi suit le flux PCZT de la consigne, avec mon adresse étudiante en minuscules dans le memo : `zdt pczt create --address <adresse prof> --value 100000 --memo "0x526a28e84df2cc9e7ebc0cc5c846acde0fa548cf"`, puis prove, sign et send.
+
+### Exercice 3 : viewing key
+- La UFVK est exportée dans `~/.privacy101/zcash/ufvk.txt` (`chmod 600`). J'ai joué le rôle du camarade avec un second wallet, `init-fvk --birthday 4636229`.
+- Ce wallet d'audit voit le paiement entrant de 1 TAZ (même txid). Il l'affiche comme « spendable » parce qu'il connaît les notes, mais il **ne peut pas dépenser** : une UFVK contient les clés pour *déchiffrer* entrées et sorties, pas la clé de dépense (`ask`) nécessaire pour signer.
+- **Peut-il lire mon memo de l'exercice 2 ?** Oui : la *full* viewing key déchiffre aussi les sorties que j'envoie (via la clé `ovk`), memos compris. Une *incoming* viewing key (UIVK) ne verrait que ce que je reçois.
+
+### Questions
+1. **Opt-in contre obligatoire** : chez Zcash, l'ensemble d'anonymat n'est que la partie shielded du pool. Tout ce qui reste transparent, ou qui entre et ressort aussitôt, réduit cette foule et fournit des indices (montants, timing). Chez Monero, toute transaction est privée, donc tout le monde fait partie de la foule.
+2. **Anneau contre pool entier** : l'anneau Monero est petit (16) et ses leurres peuvent être éliminés statistiquement (choix des leurres selon l'âge, sorties déjà dépensées ailleurs), mais il ne demande pas de cryptographie lourde. La dépense Zcash se cache parmi *toutes* les notes du pool, ce qui est bien plus fort, au prix de preuves ZK plus coûteuses à produire et d'un mécanisme plus complexe, historiquement avec un trusted setup pour Sapling. Orchard et Halo 2 n'en ont plus besoin.
+3. **Le nullifier ne révèle pas la note dépensée** : il est calculé à partir de secrets de la note (la clé `nk` et des valeurs propres à la note) par une fonction pseudo-aléatoire. Sans ces secrets, on ne peut pas recalculer le nullifier d'une commitment de l'arbre pour les comparer. La preuve établit seulement qu'il correspond à *une* note de l'arbre.
+4. **Accès pour un auditeur** : Zcash donne une viewing key (UFVK pour tout voir, UIVK pour les seules entrées), éventuellement limitée à un compte. Monero donne la view key privée, qui montre les entrées mais pas les dépenses, ou des preuves ponctuelles : `get_tx_proof` pour un paiement, `get_reserve_proof` pour un solde. Dans les deux cas, c'est le titulaire qui choisit de divulguer.
