@@ -3,18 +3,51 @@
 //
 // Local (free, deploys its own evaluator):
 //   npx hardhat run scripts/pool-solve.ts
-// Sepolia (set POOL_ADDRESS to skip the deployment and submitPool on a re-run):
+// Sepolia (set VERIFIER_ADDRESS and ASSOCIATION_VERIFIER_ADDRESS to reuse verifiers
+// after a failed run, or POOL_ADDRESS to skip the deployment and submitPool):
 //   npx hardhat run --network sepolia scripts/pool-solve.ts
+//
+// Every proof is made for the newest leaf of a tree, right after its insertion.
+// Its Merkle path is read from the tree's state (filledSubtrees) instead of
+// replaying Deposit events: free RPC plans cap eth_getLogs at a few blocks.
 import * as fs from "fs";
 import { ethers, network } from "hardhat";
+import { poseidon2 } from "poseidon-lite";
 import { deployHonkVerifier, deployWorkshop, POSEIDON_T3 } from "./lib/deploy";
-import { fromBlock, requireEnv } from "./lib/env";
+import { requireEnv } from "./lib/env";
 import { compileCircuit, Prover } from "./lib/noir";
-import { createNote, fetchCommitments, merklePath, Note, toBytes32, withdrawalInputs } from "./lib/pool";
+import { createNote, LEVELS, MerklePath, Note, toBytes32, withdrawalInputs, zeroHashes } from "./lib/pool";
 
 const DENOMINATION = ethers.parseEther("0.001");
 const local = network.name === "hardhat";
-const startBlock = () => (local ? 0 : fromBlock());
+
+/// Merkle path of the newest leaf of `tree` (a contract inheriting
+/// IncrementalMerkleTree) at `blockTag`, checked against its root.
+async function newestLeafPath(tree: any, leaf: bigint, blockTag: number): Promise<MerklePath> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const index = Number(await tree.nextIndex({ blockTag })) - 1;
+      const zeros = zeroHashes();
+      const siblings: bigint[] = [];
+      let node = leaf;
+      for (let i = 0; i < LEVELS; i++) {
+        // A right child's left sibling is the last filled subtree; a left child's right sibling is still empty.
+        const isRight = ((index >> i) & 1) === 1;
+        const sibling = isRight ? BigInt(await tree.filledSubtrees(i, { blockTag })) : zeros[i];
+        siblings.push(sibling);
+        node = isRight ? poseidon2([sibling, node]) : poseidon2([node, sibling]);
+      }
+      if (toBytes32(node) !== (await tree.currentRoot({ blockTag }))) {
+        throw new Error(`leaf is not the newest one of ${tree.target} at block ${blockTag}`);
+      }
+      return { root: node, siblings, index };
+    } catch (error: any) {
+      // A load-balanced RPC can answer from a node that has not seen blockTag yet.
+      if (attempt >= 10 || error.message.startsWith("leaf is not")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+}
 
 async function main() {
   const [student] = await ethers.getSigners();
@@ -31,8 +64,12 @@ async function main() {
   const recipient: string = await evaluator.recipientOf(student.address);
 
   const step = async (name: string, tx: Promise<any>) => {
+    if (!local && (await ethers.provider.getBalance(student.address)) < ethers.parseEther("0.03")) {
+      throw new Error("balance below 0.03 ETH, stopping");
+    }
     const receipt = await (await tx).wait();
     console.log(`${name}: ${receipt.hash} (gas ${receipt.gasUsed})`);
+    return receipt;
   };
 
   // Step 2: deploy and register
@@ -40,9 +77,14 @@ async function main() {
   if (process.env.POOL_ADDRESS) {
     pool = await ethers.getContractAt("MiniPool", process.env.POOL_ADDRESS);
   } else {
-    const verifier = await deployHonkVerifier("contracts/Verifier.sol");
-    const associationVerifier = await deployHonkVerifier("contracts/AssociationVerifier.sol");
-    console.log(`verifier: ${verifier.target}\nassociation verifier: ${associationVerifier.target}`);
+    const verifier = process.env.VERIFIER_ADDRESS
+      ? { target: process.env.VERIFIER_ADDRESS }
+      : await deployHonkVerifier("contracts/Verifier.sol");
+    console.log(`verifier: ${verifier.target}`);
+    const associationVerifier = process.env.ASSOCIATION_VERIFIER_ADDRESS
+      ? { target: process.env.ASSOCIATION_VERIFIER_ADDRESS }
+      : await deployHonkVerifier("contracts/AssociationVerifier.sol");
+    console.log(`association verifier: ${associationVerifier.target}`);
     const MiniPool = await ethers.getContractFactory("MiniPool", { libraries: { [POSEIDON_T3]: poseidon } });
     pool = await MiniPool.deploy(verifier.target, associationVerifier.target, evaluator.target);
     await pool.waitForDeployment();
@@ -62,62 +104,43 @@ async function main() {
     );
     return note;
   };
-  const deposit = (label: string, note: Note) =>
-    step(label, evaluator.ex3_deposit(toBytes32(note.commitment), { value: DENOMINATION }));
-
-  // Rebuilds the pool tree from the Deposit events; an RPC node can lag behind the last block.
-  const poolPath = async (note: Note) => {
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const leaves = await fetchCommitments(pool, startBlock());
-      const index = leaves.indexOf(note.commitment);
-      if (index !== -1) {
-        const path = merklePath(leaves, index);
-        if (await pool.isKnownRoot(toBytes32(path.root))) return path;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-    }
-    throw new Error("deposit not visible in the pool events");
+  // Deposits a fresh note and returns it with its Merkle path in the pool.
+  const deposit = async (label: string) => {
+    const note = newNote();
+    const receipt = await step(label, evaluator.ex3_deposit(toBytes32(note.commitment), { value: DENOMINATION }));
+    return { note, path: await newestLeafPath(pool, note.commitment, receipt.blockNumber) };
   };
-  const prove = async (note: Note, relayer = ethers.ZeroAddress, fee = 0n) => {
-    const path = await poolPath(note);
+  const prove = async (note: Note, path: MerklePath, relayer = ethers.ZeroAddress, fee = 0n) => {
     const { proof } = await prover.prove(withdrawalInputs(note, path, recipient, relayer, fee));
     return { proof, root: toBytes32(path.root), nullifierHash: toBytes32(note.nullifierHash) };
   };
 
   // Steps 3 and 4: deposit, then a full withdrawal
-  const noteA = newNote();
-  await deposit("step 3 ex3_deposit", noteA);
-  const a = await prove(noteA);
+  const depositA = await deposit("step 3 ex3_deposit");
+  const a = await prove(depositA.note, depositA.path);
   await step("step 4 ex4_withdraw", evaluator.ex4_withdraw(a.proof, a.root, a.nullifierHash));
 
   // Steps 5 and 6: a proof made now is submitted with an unknown root, then after another deposit
-  const noteB = newNote();
-  await deposit("deposit B", noteB);
-  const b = await prove(noteB);
+  const depositB = await deposit("deposit B");
+  const b = await prove(depositB.note, depositB.path);
   await step("step 5 ex5_unknownRoot", evaluator.ex5_unknownRoot(b.proof, b.nullifierHash));
-  const noteC = newNote();
-  await deposit("deposit C", noteC);
+  const depositC = await deposit("deposit C");
   await step("step 6 ex6_staleRoot", evaluator.ex6_staleRoot(b.proof, b.root, b.nullifierHash));
 
   // Step 7: relayer
   const fee: bigint = await evaluator.RELAYER_FEE();
-  const c = await prove(noteC, evaluator.target as string, fee);
+  const c = await prove(depositC.note, depositC.path, evaluator.target as string, fee);
   await step("step 7 ex7_relay", evaluator.ex7_relay(c.proof, c.root, c.nullifierHash));
   await prover.destroy();
 
   // Bonus: association set
-  const noteD = newNote();
-  await deposit("deposit D", noteD);
-  await step("bonus requestApproval", evaluator.requestApproval(toBytes32(noteD.commitment)));
-  const approved = await evaluator.queryFilter(evaluator.filters.CommitmentApproved(), startBlock());
-  const approvedLeaves: bigint[] = [];
-  for (const event of approved) approvedLeaves[Number(event.args.leafIndex)] = BigInt(event.args.commitment);
-  const association = merklePath(approvedLeaves, approvedLeaves.indexOf(noteD.commitment));
+  const depositD = await deposit("deposit D");
+  const approval = await step("bonus requestApproval", evaluator.requestApproval(toBytes32(depositD.note.commitment)));
+  const association = await newestLeafPath(evaluator, depositD.note.commitment, approval.blockNumber);
 
-  const d = await poolPath(noteD);
   const bonusProver = await Prover.create(await compileCircuit("circuits/minipool_association"));
   const { proof } = await bonusProver.prove({
-    ...withdrawalInputs(noteD, d, recipient, ethers.ZeroAddress, 0n),
+    ...withdrawalInputs(depositD.note, depositD.path, recipient, ethers.ZeroAddress, 0n),
     association_siblings: association.siblings.map((s) => s.toString()),
     association_index: association.index.toString(),
     association_root: association.root.toString(),
@@ -125,11 +148,16 @@ async function main() {
   await bonusProver.destroy();
   await step(
     "bonus bonus_association",
-    evaluator.bonus_association(proof, toBytes32(d.root), toBytes32(association.root), toBytes32(noteD.nullifierHash)),
+    evaluator.bonus_association(
+      proof,
+      toBytes32(depositD.path.root),
+      toBytes32(association.root),
+      toBytes32(depositD.note.nullifierHash),
+    ),
   );
 
   const score = await (await ethers.getContractAt("TDERC20_PRIVACY", await evaluator.TDERC20())).balanceOf(student.address);
-  console.log(`points: ${score}`);
+  console.log(`points: ${ethers.formatEther(score)}`);
 }
 
 main().catch((error) => {

@@ -21,8 +21,23 @@ Le retrait ne révèle pas quelle feuille est la tienne : la preuve dit « je co
 - `nargo test` dans `circuits/minipool` (6 tests dont 4 `should_fail` : mauvais secret, mauvais sibling, mauvais nullifier hash, mauvais index) et dans `circuits/minipool_association` (2 tests).
 - `npx hardhat run scripts/pool-solve.ts` rejoue les étapes 2 à 7 et le bonus contre un `EvaluatorPool` déployé en local : 15 points (12 + 3 de bonus).
 
-### Résultats sur Sepolia
-À compléter (non lancé : `SEPOLIA_RPC_URL` pas encore renseigné).
+### Résultats sur Sepolia : 15 / 15 points (12 + bonus 3)
+Adresse étudiante `0x526a28e84dF2cC9E7EbC0Cc5C846ACde0FA548CF`.
+
+| Élément | Adresse ou transaction |
+|---|---|
+| `MiniPool` | `0xaF6005D7b8e490B42d7719f432755ef6F98E10cA` |
+| `HonkVerifier` (circuit principal) | `0x765CF8bE0a6a2Ed5a20ce240A08cA88a6AAF72b7` |
+| `HonkVerifier` (association) | `0xeA156FF596E967b6fD8b6df17A679de681f9208b` |
+| Étape 3 `ex3_deposit` | premier run (hashes non journalisés ; points visibles via `exerciseProgression`) |
+| Étape 4 `ex4_withdraw` | `0x6b0a0565b0c53c88af0240b3eaba5da67207a1cc050225479e8c0bebe934c598` (5,24 M gas) |
+| Étape 5 `ex5_unknownRoot` | `0x9c6acdec46c838b031ed38ede9d5818b4d1f0e49ba6a8129207d9e009071a8ad` |
+| Étape 6 `ex6_staleRoot` | `0x405a95ef0c7e87f6e8250fc51206e8b3dfb961531d55111ce1141114b469bdc9` |
+| Étape 7 `ex7_relay` | `0xd6b047a15b018f8a6bd43446fe3cd58389d11e76f8f7e5d50c3f165723a3211b` |
+| Bonus `requestApproval` | `0x96ff52c1e0cb03cd2fa9a5bfddf16174e0bee05007ea90e5eb49ee9f48eff0d8` |
+| Bonus `bonus_association` | `0xf4a108bb778eb1410de8b265ba991de68247a7770e199f0ab453bda31fd878ae` |
+
+Piège rencontré : le RPC gratuit limite `eth_getLogs` à 10 blocs, donc reconstruire l'arbre depuis les événements `Deposit` (méthode de `pool-prove.ts`) bloquait. Comme chaque preuve porte sur la feuille la plus récente, `pool-solve.ts` lit le chemin Merkle directement dans l'état du contrat : au niveau `i`, le frère vaut `filledSubtrees[i]` si le nœud est un enfant droit, sinon `zeros[i]`. Il recalcule la racine et la compare à `currentRoot()` lue au bloc du dépôt.
 
 ### Attaquer son propre pool
 1. **Anonymity set** : 1 en pratique. Le pool ne contient que mes dépôts, donc n'importe quel retrait vient de moi.
