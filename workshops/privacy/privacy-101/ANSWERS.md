@@ -215,3 +215,20 @@ Le nœud local n'est pas synchronisé, et le minage est optionnel. Questions, av
 3. **Coinbase** : l'adresse du mineur n'apparaît pas (sortie à usage unique, comme toute sortie), mais le **montant est en clair**, car il doit être vérifiable par tous (émission plus frais), et il est bloqué 60 blocs.
 4. **Ce que révèle un solo** : son IP aux pairs de son nœud quand il publie un bloc ; rien de son adresse. Un pool connaît l'adresse et le hashrate de chacun.
 5. **RandomX pour CPU** : il résiste aux ASIC, donc le minage reste réparti entre des machines ordinaires au lieu de se concentrer chez quelques industriels. C'est meilleur pour la décentralisation et contre la censure.
+
+## Partie 7 : Bitcoin signet
+
+### Mise en place
+- Bitcoin Core **31.2** (binaire officiel arm64, hash vérifié), et non la 32.x de Homebrew : payjoin-cli 1.0.0 ne gère pas les PSBT version 2 que la 32.x crée par défaut. Nœud pruned avec `bitcoin-signet.conf`. payjoin-cli 1.0.0 installé avec `cargo install --locked`.
+- Wallets `sender` (`tb1qcl0sf9kxw59w0cnrhmsrx8napkvralzjtmgh8r`) et `receiver` (`tb1qhatcgzzd5pyfeu7fevumgmy00hf0ugfxwqrx9r`), créés **après** le démarrage du nœud : un nœud pruned ne peut pas rescanner un historique ancien.
+- Sections A (payjoin) et B (coinjoin) : voir plus bas, selon les fonds obtenus du faucet.
+
+### Section C : silent payments (BIP 352)
+1. **Ce qui joue le rôle de la clé éphémère** : la somme des clés publiques des entrées de la transaction de l'envoyeur, pondérée par un hash des outpoints (`input_hash`). L'envoyeur calcule le secret ECDH avec la somme de ses clés privées d'entrée et la clé de scan du destinataire. Ces clés publiques sont déjà dans la transaction : aucune annonce n'est nécessaire.
+2. **Ce que doit faire le destinataire** : pour **chaque** transaction candidate (au moins une sortie taproot et des entrées éligibles), il somme les clés publiques des entrées, fait une multiplication ECDH avec sa clé de scan, dérive les sorties attendues et les compare. C'est cher pour un wallet léger : il doit récupérer les données d'entrée de toutes les transactions, pas seulement les siennes, sans filtre type view tag par sortie. D'où des serveurs d'« indexation » (tweaks précalculés par bloc), qui recréent un tiers à qui l'on révèle quels blocs on télécharge.
+3. **Wallets qui le supportent (fin 2026)** : pas dans un wallet Bitcoin Core publié. Plusieurs wallets mobiles et de bureau l'ont implémenté (envoi et parfois réception), par exemple Cake Wallet, BlueWallet et Silentium. Liste à vérifier sur silentpayments.xyz avant de la donner en séance.
+
+### Questions de synthèse
+1. **Utilisé une seule fois, lequel aide ?** Le **payjoin** : une seule transaction suffit à rendre fausse l'heuristique common-input-ownership et à cacher le montant payé. Une coinjoin isolée donne un petit anonymity set, et le change ou la réutilisation ultérieure le détruisent facilement.
+2. **Comment Monero et Zcash évitent l'interactivité** : la confidentialité est dans le protocole. Monero prend ses leurres dans la chaîne sans demander l'accord de personne ; Zcash prouve en ZK l'appartenance à toutes les notes du pool. Pas besoin d'autres utilisateurs en ligne au moment de transacter.
+3. **Montants cachés ailleurs dans le workshop** : Monero (RingCT, engagements de Pedersen et range proofs Bulletproofs+) et Zcash (notes chiffrées, value commitments et preuve ZK d'équilibre). La partie 8 cache le lien plutôt que le montant (dénomination fixe), et Privacy Pools (partie 4) laisse le montant de retrait public.
