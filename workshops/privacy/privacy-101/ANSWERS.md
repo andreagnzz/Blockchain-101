@@ -112,3 +112,38 @@ Pas d'explorateur ni de clé Etherscan : `scripts/tracing-solve.ts` lit les logs
 3. **Gas sans lien pour l'exercice 4** : passer par un **relayer** qui soumet le retrait et prélève sa commission sur le montant retiré (étape 7 de la partie 8, Privacy Pools en partie 4). Le destinataire n'a besoin d'aucun ETH préalable.
 4. **Ne faire confiance ni à l'honnêteté ni à la discrétion de l'opérateur** : (a) **non-custodial** : les fonds sont tenus par un contrat qui paie quiconque présente une preuve valide, l'opérateur ne peut ni voler ni censurer ; (b) **non-liabilité cryptographique** : le retrait prouve l'appartenance à l'ensemble des dépôts sans dire lequel (preuve ZK et nullifier), donc personne, opérateur compris, ne connaît le lien (parties 6 et 8).
 5. **Heuristiques encore valables sur Bitcoin** : toutes. Le funding link (origine des UTXO), l'empreinte de montant, le timing, le comportement (fee rate, type de script, version de transaction) et surtout la **propriété commune**, qui y est encore plus forte : l'heuristique *common-input-ownership* (toutes les entrées d'une transaction appartiennent au même wallet), plus la détection de la sortie de change. C'est ce que payjoin et coinjoin cherchent à casser (partie 7).
+
+## Partie 5 : adresses stealth (ERC-5564 / ERC-6538)
+
+### La solution en bref
+`scripts/stealth-solve.ts` écrit la dérivation avec les primitives secp256k1 d'`ethers`, sans dépendance ajoutée :
+- **Envoi** : clé éphémère `r`, `S = r·K_view` (`computeSharedSecret` renvoie `04‖x‖y`, on hache les 64 octets `x‖y`), `s = keccak256(x‖y) mod n`, view tag = premier octet du hash, `P = K_spend + s·G` (`SigningKey.addPoints`), adresse stealth = adresse de `P`.
+- **Réception** : pour chaque `Announcement`, `S = k_view·R`, on jette si le view tag ne correspond pas, sinon on recalcule `P` et on compare à l'adresse annoncée. La clé privée est `p = (k_spend + s) mod n`.
+- Les clés stealth sont dans `~/.privacy101/stealth-keys.json` (`chmod 600`), jamais dans le repo.
+- Vérification : `STEP=selftest` fait un aller-retour, rejette un inconnu et une clé éphémère invalide, et se croise dans les deux sens avec le code du bot (`scripts/lib/stealth.ts`), écrit seulement après ma propre dérivation.
+
+### Le concept de confidentialité
+Le destinataire publie une fois sa meta-address. Chaque envoyeur en dérive par ECDH une adresse neuve, que seul le détenteur de `k_view` peut reconnaître et seul celui de `k_spend` peut dépenser. Ce mécanisme cache **le destinataire**, pas l'envoyeur ni le montant. Il n'y a pas de preuve ZK, seulement du Diffie-Hellman sur courbe elliptique.
+
+### Pièges
+- Encodage du secret partagé : point non compressé sans le préfixe `04`, et non la seule coordonnée x ou le point compressé. C'est l'erreur la plus courante.
+- Réduire `s` modulo `n` avant de calculer `s·G` et `k_spend + s`.
+- Les annonces sont publiques et non authentifiées : le scanner doit tolérer les points invalides et les métadonnées vides (try/catch par annonce).
+- Le RPC gratuit limite `eth_getLogs` à 10 blocs : le scan part du bloc de `ex2_requestPayment` et avance par tranches de 10.
+- Envoi et annonce passent en deux transactions. Si l'annonce échoue, les fonds sont envoyés mais introuvables pour le bot.
+
+### Résultats sur Sepolia
+| Exercice | Statut | Transaction |
+|---|---|---|
+| 1 `registerKeys` + `ex1_registered` (2 pts) | validé | `0xccadc4b45f1af84f2ef648e661635e73fb6e37b4b597d2476a6a839f853c6984`, `0x27d11bfd08566405849ed3f424adb9432f550d31926b2af485fe8383dbeae237` |
+| 2 `ex2_requestPayment` (3 pts) | en attente du bot du prof, puis `STEP=claim` | `0xd6ebb52416b453ae55894909579b4f5e999ec49c6adab2e1e97b12c964e05113` |
+| 3 paiement au prof (3 pts) | envoyé, en attente du bot | fund `0x5fa12f45ff659c30384c9f14db182312c24324dbfb120ebaa482d4360ff9219c`, announce `0x278904325a594f997a6d36589e7d57cfb596982600643b5a612d9adf15836705` |
+
+### Questions
+1. **Sortir un ERC-20 sans financer l'adresse depuis un compte lié** : le token doit permettre une signature hors-chaîne (EIP-2612 `permit`, ou un transfert signé façon EIP-3009) ; un relayer soumet la transaction et paie le gas, éventuellement payé en tokens. Autre option : un compte abstrait (ERC-4337) avec un paymaster.
+2. **Qui voit le lien ex2 ?** Tout le monde : ma signature `ex2_claim` est on-chain, et l'evaluator stocke le hash de l'adresse stealth ; n'importe qui peut hacher les adresses annoncées et comparer. Correctif : prouver en ZK « je contrôle une des adresses payées par le bot » avec un nullifier, comme Semaphore en partie 6, sans dire laquelle.
+3. **Mon adresse dans les métadonnées de l'ex3** : un observateur apprend que j'ai envoyé 0,0001 ETH à une adresse stealth, et que l'annonce me crédite. Il n'apprend pas que le destinataire est le prof (sauf à recouper avec le bot) et ne peut pas relier cette adresse stealth à ses autres paiements.
+4. **Coût du view tag** : il révèle 8 bits du hash du secret partagé, ce qui réduit la sécurité de l'ECDH de 128 à environ 124 bits. C'est négligeable, contre un scan environ 6 fois plus rapide (on écarte 255 annonces sur 256 après une multiplication et un hash).
+5. **Comparaison avec Monero** : ERC-5564 reproduit les adresses stealth (le destinataire est caché). Il manque les signatures en anneau (l'envoyeur reste visible) et RingCT (le montant reste visible).
+6. **Trouver son adresse stealth sans crypto (ex2)** : en partie 1 on a vu que tout est daté et relié. Juste après mon `ex2_requestPayment`, le bot (adresse connue) envoie de l'ETH à une adresse neuve et l'annonce : il suffit de regarder ses transactions juste après ma demande. Contre-mesure : payer par lots, avec des délais aléatoires, depuis des adresses variées ou via un relayer, et mêler les paiements de plusieurs étudiants.
+7. **Silent payments (BIP 352)** : la « clé éphémère » est la somme des clés publiques des entrées de la transaction de l'envoyeur. Elle est déjà publique dans la transaction, donc aucune annonce n'est nécessaire.
