@@ -232,3 +232,44 @@ Le nœud local n'est pas synchronisé, et le minage est optionnel. Questions, av
 1. **Utilisé une seule fois, lequel aide ?** Le **payjoin** : une seule transaction suffit à rendre fausse l'heuristique common-input-ownership et à cacher le montant payé. Une coinjoin isolée donne un petit anonymity set, et le change ou la réutilisation ultérieure le détruisent facilement.
 2. **Comment Monero et Zcash évitent l'interactivité** : la confidentialité est dans le protocole. Monero prend ses leurres dans la chaîne sans demander l'accord de personne ; Zcash prouve en ZK l'appartenance à toutes les notes du pool. Pas besoin d'autres utilisateurs en ligne au moment de transacter.
 3. **Montants cachés ailleurs dans le workshop** : Monero (RingCT, engagements de Pedersen et range proofs Bulletproofs+) et Zcash (notes chiffrées, value commitments et preuve ZK d'équilibre). La partie 8 cache le lien plutôt que le montant (dénomination fixe), et Privacy Pools (partie 4) laisse le montant de retrait public.
+
+## Partie 4 : Privacy Pools (v2, testnet Sepolia)
+
+### Parcours dans l'app (étapes 1 à 7) : à faire
+À faire dans `testnet.privacypools.com` avec un wallet de navigateur connecté à l'adresse étudiante : dépôt, attente de l'ASP, transfert privé, retrait via relayer vers une adresse neuve, ragequit. Les hashes et réponses seront ajoutés ensuite.
+
+### Lecture des contrats
+Sources lues : `0xbow-io/privacy-pools-v2-monorepo` (branche `main`) et `privacy-pools-website-v2`. Adresses Sepolia (déploiement « V9 ») : Entrypoint `0xEB3e3961008952348445513e418ad6F43C23ca9a`, PoolVault `0x09b94d3127019298757A6ceeB7911922085f7C01`, ASPRegistry `0x35D29EFDCf067599ab4A53cf40229477f0b1cA9c`, relay utilisé par l'app `0x7430cc030d7eb8C83E76cD983996982C8C054204`. Vérifié on-chain : les trois premiers sont des proxies ERC-1967 (slot d'implémentation renseigné), le relay n'en est pas un.
+
+1. **Dépôt** : `Entrypoint.deposit(DepositProof, NoteData, aspCiphertext)`, puis `PoolVault.deposit`. Vérifications :
+   - asset activé, et `value >= minAmount` (pas de plafond vu) ;
+   - frais de vetting en points de base, avec en ETH `msg.value == value + fee` ;
+   - `PoolVault` accessible au seul Entrypoint (`DEPOSITOR_ROLE`), et pas en pause ;
+   - preuve de dépôt valide, avec un `context` lié à la note chiffrée ;
+   - commitment jamais utilisé, et arbre non plein (2^22 feuilles).
+2. **Dépense privée** : `PoolVault.transact`, avec un vérifieur Groth16 par forme n entrées × m sorties. Entrées publiques, dans l'ordre :
+   - les **nullifiers** des notes dépensées ;
+   - les commitments des nouvelles notes ;
+   - la **racine du state tree**, parmi les 16 dernières ;
+   - la racine du Keystore, spécifique à v2 ;
+   - la **racine ASP**, qui doit être égale à `latestASPRoot()` : seule la dernière est acceptée ;
+   - `amountOut` (**valeur retirée**, 0 pour un transfert interne) et `tokenIdOut` ;
+   - `context = keccak256(transactParams, noteData) mod p`, qui engage le relay (`processor`), le **destinataire**, le destinataire des frais et le montant des frais.
+
+   Les profondeurs d'arbre sont fixées dans le circuit et ne sont pas des entrées publiques. En v1, l'ordre était `[newCommitment, nullifier, withdrawnValue, stateRoot, stateDepth, ASPRoot, ASPDepth, context]`.
+3. **Destinataire engagé dans la preuve** : sans cela, le relayer, ou quiconque voit la preuve dans le mempool, remplacerait le destinataire ou gonflerait les frais en gardant une preuve valide. Avec le `context`, toute modification donne `ProofContextMismatch`. Le relayer ne peut que **censurer**, pas détourner. C'est le même principe que `recipient`, `relayer` et `fee` en entrées publiques dans ma partie 8.
+4. **Racine ASP** : tableau `associationSets {root, ipfsCID}` dans `ASPRegistry`, mis à jour par `updateASPRoot`, réservé au `POSTMAN_ROLE` (`0x723a43064e73Bcf46cf7d9b8506C400Df8ac878b` sur Sepolia selon la config du repo). Ce rôle est administré par un multisig d'opérations hors timelock.
+5. **Upgradeabilité** : Entrypoint, PoolVault, ASPRegistry et Keystore sont des **proxies UUPS**. `UPGRADER_ROLE` et `DEFAULT_ADMIN_ROLE` sont détenus par un Safe 2-sur-3 (« Canon Guard »), qui peut aussi changer les vérifieurs sans upgrade.
+   - **Upgrade malveillant possible** : vider la trésorerie, accepter de fausses preuves, désactiver le ragequit.
+   - **Délai** : aucun timelock dans le code des contrats. Il est porté par le Canon Guard externe (sur Sepolia, 1 h « court » et 7 jours « long » selon la config).
+   - **Non vérifié** : quel délai s'applique à un upgrade, et ce que permet le mode d'urgence. La pause bloque `deposit` et `transact`, mais pas `ragequit`.
+
+### Questions
+1. **Hypothèses de confiance** :
+   - *Bloquer un retrait privé* : l'ASP (il n'approuve pas ou retire le label, et seule la dernière racine compte), le relayer (refus, contournable en soumettant soi-même, au prix d'un lien de gas), l'admin (pause, vérifieurs, upgrade).
+   - *Voler* : seul l'admin upgrader, via un upgrade ou un faux vérifieur.
+   - *Désanonymiser* : personne par le protocole. En revanche, l'ASP voit les dépôts, le relayer voit IP, heure et destinataire, et montants et timing sont publics.
+   - Monero et Zcash n'ont ni admin ni ASP. Leurs risques sont un bug de circuit ou un setup compromis, qui permettraient l'inflation, et la censure temporaire par les mineurs.
+2. **Ce qui empêche l'ASP de geler les fonds** : le **ragequit**. `PoolVault.ragequit` vérifie que l'appelant est le propriétaire, que la note existe et n'est pas dépensée, et que la preuve est valide, mais ne regarde **pas** la racine ASP et n'est pas soumis à la pause. Les fonds repartent en clair vers le déposant. Limite : ce mécanisme dépend toujours du code et des vérifieurs contrôlés par l'admin.
+3. **Montants arbitraires** : un montant atypique, ou un retrait égal au dépôt, crée une empreinte, comme dans l'exercice 2 de la partie 1, que le timing renforce. Les **retraits partiels** (avec une note de change) permettent de sortir des montants ronds et différents, en plusieurs fois. Les **transferts internes** ne révèlent ni montant, ni asset, ni destinataire : la valeur change de main sans quitter le pool, et le pool v2 est multi-asset, donc un seul ensemble d'anonymat couvre tous les tokens.
+4. **Anonymity set** : c'est « les dépôts **approuvés** dans la dernière racine ASP, pas encore entièrement retirés, de solde suffisant et antérieurs au retrait », et non « tous les dépôts ». La différence compte : un ASP restrictif, peu d'utilisateurs ou beaucoup de retraits complets réduisent la foule, parfois à une poignée de candidats. C'est le prix de la conformité, comme dans le bonus de ma partie 8.
